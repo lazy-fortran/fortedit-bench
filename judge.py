@@ -4,6 +4,7 @@
   judge.py MODEL.gguf                      start llama-server with this model
   judge.py NAME --url URL --key-file FILE  use a model that is already served
 
+Two judges rate every answer, a third one settles their disputes with --think --disputed.
 Every answer is judged once, whichever models gave it. Known verdicts are kept.
 """
 import argparse, json, random, re, time, urllib.error, urllib.request
@@ -87,6 +88,19 @@ def cases(out, places):
     return todo, set(random.Random(1).sample(sorted(controls), min(200, len(controls))))
 
 
+def disputed(out, name):
+    """Answers of which some other judges approve and some do not. Where two agree, a third
+    changes nothing."""
+    given = {}
+    for file in out.parent.glob("verdicts-*.json"):
+        if file.name == f"verdicts-{name}.json":
+            continue
+        for r in json.loads(file.read_text()):
+            if r["group"] == "answer" and not r["verdict"].startswith("NONE"):
+                given.setdefault((r["place"], r["text"]), set()).add(r["verdict"] in ("SAME", "GOOD"))
+    return {k for k, v in given.items() if len(v) == 2}
+
+
 def ask(url, name, key, think, p, suggestion):
     before = "\n".join(p["before"].split("\n")[-60:])
     code = before + "<CURSOR>" + ("\n" + "\n".join(p["following"]))
@@ -115,6 +129,8 @@ def main():
     parser.add_argument("--url", help="server without /v1, instead of starting one")
     parser.add_argument("--key-file", type=Path)
     parser.add_argument("--think", action="store_true", help="let the judge think first")
+    parser.add_argument("--disputed", action="store_true",
+                        help="judge only answers on which the other judges disagree")
     parser.add_argument("--jobs", type=int, default=4)
     parser.add_argument("--server", default="llama-server")
     parser.add_argument("--port", type=int, default=8094)
@@ -130,6 +146,8 @@ def main():
                                  .replace("\r\n", "\n").split("\n"))
         p["following"] = lines[p["line"] + 1:p["line"] + 17]
     todo, controls = cases(options.out, places)
+    if options.disputed:
+        todo &= disputed(options.out, Path(options.model).name.removesuffix(".gguf"))
     work = sorted((i, text, name) for name, group in (("answer", () if options.controls else todo), ("defect", controls))
                   for i, text in group)
     name = Path(options.model).name.removesuffix(".gguf")
