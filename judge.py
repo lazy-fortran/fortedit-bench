@@ -108,7 +108,7 @@ def ask(url, name, key, think, p, suggestion):
                                typed=p["before"].split("\n")[-1],
                                suggestion=suggestion)
     body = dict(model=name, messages=[dict(role="user", content=question)], temperature=0,
-                max_tokens=3000 if think else 1000, cache_prompt=True,
+                max_tokens=4000, cache_prompt=True,
                 chat_template_kwargs=dict(enable_thinking=think))
     request = urllib.request.Request(url + "/v1/chat/completions", json.dumps(body).encode(),
                                      {"Content-Type": "application/json",
