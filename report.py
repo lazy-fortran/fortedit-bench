@@ -132,7 +132,7 @@ def quality_figure(data, target):
         ax.spines[["top", "right"]].set_visible(False)
     axes[0, 0].invert_yaxis()
     for ax in axes[1]:
-        ax.set_xlabel("share of 300 places, %", fontsize=9)
+        ax.set_xlabel("share of the places, %", fontsize=9)
     handles, labels = axes[0, 0].get_legend_handles_labels()
     fig.legend(handles, labels, loc="lower center", ncol=2, fontsize=9, frameon=False)
     fig.tight_layout(rect=(0, 0.08, 1, 1))
@@ -140,17 +140,16 @@ def quality_figure(data, target):
 
 
 def delay_figure(data, target):
-    fig, ax = plt.subplots(figsize=(6.3, 3.9))
+    fig, ax = plt.subplots(figsize=(6.3, 4.6))
     for n, r in enumerate(data.records):
         x = 1000 * statistics.median(t[1] for t in r["timed"])
         y = data.share(r, CODE, ("exact", "good"))
         low, high = data.interval(r)
-        ax.errorbar(x, y, [[y - low], [high - y]], fmt="osD^vP*X"[n % 8], color="#0072B2",
-                    ecolor="#999999", markersize=7, capsize=2, label=short(r["model"]))
-        ax.annotate(short(r["model"]), (x, y), xytext=(7, 5 if n % 2 else -12),
-                    textcoords="offset points", fontsize=9)
-    ax.axvline(200, color="#D55E00", linestyle="--", linewidth=1)
-    ax.text(204, ax.get_ylim()[0] + 1, "display delay of fed", color="#D55E00", fontsize=9)
+        ax.errorbar(x, y, [[y - low], [high - y]], fmt="osD^vP*X<>ph"[n % 12],
+                    color=("#0072B2", "#D55E00", "#009E73", "#000000")[n % 4], ecolor="#BBBBBB",
+                    markersize=7, capsize=2, label=short(r["model"]))
+    ax.axvline(200, color="#555555", linestyle="--", linewidth=1)
+    ax.text(204, ax.get_ylim()[0] + 1, "display delay of fed", color="#555555", fontsize=9)
     ax.set_xscale("log")
     ticks = [50, 100, 200, 400, 800]
     ax.set_xticks(ticks, map(str, ticks))
@@ -158,8 +157,11 @@ def delay_figure(data, target):
     ax.set_xlim(40, 1100)
     ax.set_xlabel("median time to a suggestion while typing, ms", fontsize=10)
     ax.set_ylabel("usable suggestions in code, %", fontsize=10)
+    points = [h[0] for h in ax.get_legend_handles_labels()[0]]
+    fig.legend(points, [short(r["model"]) for r in data.records], loc="lower center", ncol=3,
+               fontsize=9, frameon=False)
     ax.spines[["top", "right"]].set_visible(False)
-    fig.tight_layout()
+    fig.tight_layout(rect=(0, 0.2, 1, 1))
     fig.savefig(target)
 
 
