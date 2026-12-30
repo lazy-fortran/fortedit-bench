@@ -36,7 +36,8 @@ def load(name):
 
 
 def short(name):
-    return next((s for k, s in SHORT.items() if name.startswith(k)), name)
+    label = next((s for k, s in SHORT.items() if name.startswith(k)), name)
+    return label + (" (chat)" if name.endswith("-chat") else "")
 
 
 class Data:
