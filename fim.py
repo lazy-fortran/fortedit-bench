@@ -36,6 +36,13 @@ FORMS = {r"seed-coder": "suffix first", r"codestral": "words"}
 AS_CHAT = ("<|im_start|>system\nYou are a code completion assistant.<|im_end|>\n<|im_start|>user\n"
            "<|fim_prefix|>{before}<|fim_suffix|>{after}<|fim_middle|><|im_end|>\n"
            "<|im_start|>assistant\n{thoughts}```{language}\n")
+# The forms "line" and "asked", for a chat model that starts the line again instead of
+# continuing it: its answer already begins with the line. "asked" explains the task.
+AS_LINE = AS_CHAT + "{line}"
+AS_ASKED = ("<|im_start|>user\nComplete the line at <CURSOR> so that it fits the text before and "
+            "after it. Answer with this one line of the file only.\n\n"
+            "```{language}\n{before}<CURSOR>{after}\n```<|im_end|>\n"
+            "<|im_start|>assistant\n{thoughts}```{language}\n{line}")
 NO_THOUGHTS = "<think>\n\n</think>\n\n"      # Qwen4 thinks otherwise
 
 # The forms "words" and "chat": models that simply continue the text before the cursor know
@@ -209,7 +216,8 @@ class Model:
     def forms(self):
         """The forms that make sense for this model."""
         before, behind, middle = self.marks
-        chat = ["chat"] if re.search("qwen3-coder|qwen4", self.name) else []
+        chat = ["chat", "line"] if re.search("qwen3-coder|qwen4", self.name) else []
+        chat += ["asked"] if "qwen4" in self.name else []
         named = ["named"] if "qwen" in self.name else []
         if not middle:
             return ["suffix first", "words"]
@@ -220,9 +228,10 @@ class Model:
         before, behind, middle = self.marks or ("", "", "")
         first = f"{before}{{before}}{behind}{{after}}{middle}"
         self.template = {"infill": None, "prefix first": first,
-                         "named": "<|file_sep|>{file}\n" + first, "chat": AS_CHAT}.get(
+                         "named": "<|file_sep|>{file}\n" + first, "chat": AS_CHAT,
+                         "line": AS_LINE, "asked": AS_ASKED}.get(
                              form, f"{behind}{{after}}{before}{{before}}{middle}")
-        self.form, self.whole_words = form, form in ("words", "chat")
+        self.form, self.whole_words = form, form in ("words", "chat", "line", "asked")
 
     def wait(self):
         for _ in range(600):
@@ -253,11 +262,14 @@ class Model:
                 before = before[:len(before) - len(typed)]
             if typed:
                 body["grammar"] = "root ::= " + json.dumps(typed, ensure_ascii=False) + " .*"
-            parts = dict(after=place["after"], before=before,
+            line = before.rsplit("\n", 1)[-1]
+            if self.form in ("line", "asked"):
+                before += typed         # the model sees the cursor where it is
+            parts = dict(after=place["after"], before=before, line=line,
                          file=Path(place["file"]).name,
                          language=LANGUAGE.get(place["kind"], place["kind"]),
                          thoughts=NO_THOUGHTS if "qwen4" in self.name else "")
-            body["prompt"] = re.sub(r"\{(after|before|file|language|thoughts)\}",
+            body["prompt"] = re.sub(r"\{(after|before|file|language|line|thoughts)\}",
                                     lambda m: parts[m[1]], self.template)
         else:
             path = "/infill"
