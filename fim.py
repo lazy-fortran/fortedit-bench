@@ -27,17 +27,19 @@ TEMPLATES = {
     r"codestral": "[SUFFIX]{after}[PREFIX]{before}",
 }
 
-# The form Qwen gives for Qwen3-Coder, which was only released with chat training.
+# The form Qwen gives for Qwen3-Coder, which was only released with chat training. It
+# answers with a block of Markdown, which is opened here.
 AS_CHAT = ("<|im_start|>system\nYou are a code completion assistant.<|im_end|>\n<|im_start|>user\n"
            "<|fim_prefix|>{before}<|fim_suffix|>{after}<|fim_middle|><|im_end|>\n"
-           "<|im_start|>assistant\n")
+           "<|im_start|>assistant\n{thoughts}```{language}\n")
 NO_THOUGHTS = "<think>\n\n</think>\n\n"      # Qwen4 thinks otherwise
 
-# A prompt that ends with the text before the cursor is simply continued, and the model
-# knows no token that begins within a word or behind a blank. So the prompt ends before
-# them, and a grammar makes the answer begin with them.
+# Models that simply continue the text before the cursor know no token that begins within
+# a word or behind a blank, and in a chat they repeat the word. So the prompt ends before
+# it, and a grammar makes the answer begin with it.
 TYPED = re.compile(r"[ \t]*\\?\w*\Z")
 
+LANGUAGE = {"equations": "latex", "text": "latex"}
 COMMENT = {"fortran": r"!", "c": r"//|/\*|\*/", "python": r"#", "latex": r"(?<!\\)%"}
 MATHS = r"equation|align|gather|eqnarray|multline|split|displaymath|dmath"
 
@@ -189,6 +191,7 @@ class Model:
         name = self.name = file.name.lower()
         self.url = f"http://127.0.0.1:{port}"
         self.template = next((t for r, t in TEMPLATES.items() if re.search(r, name)), None)
+        self.whole_words = bool(self.template) and self.template.endswith("{before}")
         command = [server, "-m", str(file), "-c", "32768", "-np", "4",
                    "-b", "8192", "-ub", "512", "-fa", "on", "--host", "127.0.0.1",
                    "--port", str(port), *extra]
@@ -221,13 +224,16 @@ class Model:
         typed = ""
         if self.template:
             path = "/completion"
-            if self.template.endswith("{before}"):
+            if self.whole_words:
                 typed = TYPED.search(before)[0]
                 before = before[:len(before) - len(typed)]
             if typed:
                 body["grammar"] = "root ::= " + json.dumps(typed, ensure_ascii=False) + " .*"
-            parts = {"{after}": place["after"], "{before}": before}
-            body["prompt"] = re.sub(r"\{(after|before)\}", lambda m: parts[m[0]], self.template)
+            parts = dict(after=place["after"], before=before,
+                         language=LANGUAGE.get(place["kind"], place["kind"]),
+                         thoughts=NO_THOUGHTS if "qwen4" in self.name else "")
+            body["prompt"] = re.sub(r"\{(after|before|language|thoughts)\}",
+                                    lambda m: parts[m[1]], self.template)
         else:
             path = "/infill"
             body.update(input_prefix=before, input_suffix=place["after"], prompt="",
@@ -243,8 +249,7 @@ class Model:
             if length > len(typed) and "\n" not in t["token"]:
                 likelihood += max(t["logprob"], -99)
         text = answer["content"].split("\n")[0]
-        if self.template and self.template.endswith("{before}") and not typed \
-                and before.endswith("\n"):
+        if self.whole_words and not typed and before.endswith("\n"):
             text = text.removeprefix(" ")       # of the first word, as Mistral's decoder does
         return text.removeprefix(typed).rstrip(), likelihood, seconds
 
@@ -296,7 +301,7 @@ def run(options):
         try:
             model.wait()
             if options.chat:
-                model.template = AS_CHAT + (NO_THOUGHTS if "qwen4" in model.name.lower() else "")
+                model.template, model.whole_words = AS_CHAT, True
             timed = []
             for p in [p for p in todo if p["kind"] != "text"][::max(1, len(todo) // 50)]:
                 # A request while typing finds all but the last characters in the cache.
@@ -339,6 +344,16 @@ def best_limit(answers):
 def in_name(p):
     """Whether the cursor is inside a label or reference, where no formula is completed."""
     return re.search(r"\\(label|tag|cite\w*|\w*ref)\{[^}]*$", p["before"].split("\n")[-1])
+
+
+def position(p):
+    """Where the cursor stands. A model that is asked in the wrong form fails at one of them."""
+    line, rest = p["before"].split("\n")[-1], p["rest"]
+    if not line.strip():
+        return "line start"
+    if line[-1].isspace():
+        return "after a blank"
+    return "in a word" if line[-1].isalnum() and rest[:1].isalnum() else "elsewhere"
 
 
 KINDS = ("fortran", "c", "python", "equations")

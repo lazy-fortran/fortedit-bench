@@ -196,6 +196,19 @@ def compile_table(data):
     return tex(rows, "lrrrrr")
 
 
+def position_table(data):
+    """Shows whether a model was asked in the right form: then its row is even."""
+    where = ("in a word", "line start", "after a blank", "elsewhere")
+    rows = [["Exact answers in code, \\%", *where]]
+    for r in data.records:
+        cells = [short(r["model"])]
+        for w in where:
+            hits = [c == "exact" for i, _, c in data.of(r, CODE) if fim.position(data.places[i]) == w]
+            cells.append(f"{100 * sum(hits) / len(hits):.0f}")
+        rows.append(cells)
+    return tex(rows, "lrrrr")
+
+
 def use_table(data):
     rows = [["Model", "typing", "moved", "similarity", "limit", "shown", "exact"]]
     for r in data.records:
@@ -272,7 +285,8 @@ def main():
     quality_figure(data, options.folder / "quality.pdf")
     delay_figure(data, options.folder / "delay.pdf")
     for name, table in (("quality", quality_table), ("compile", compile_table),
-                        ("use", use_table), ("difference", difference_table), ("judges", judge_table)):
+                        ("use", use_table), ("difference", difference_table), ("judges", judge_table),
+                        ("position", position_table)):
         (options.folder / f"table-{name}.tex").write_text(table(data) + "\n")
     for name, value in facts(data).items():
         print(f"{name}: {value}")
