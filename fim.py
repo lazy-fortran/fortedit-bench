@@ -31,6 +31,12 @@ TEMPLATES = {
 AS_CHAT = ("<|im_start|>system\nYou are a code completion assistant.<|im_end|>\n<|im_start|>user\n"
            "<|fim_prefix|>{before}<|fim_suffix|>{after}<|fim_middle|><|im_end|>\n"
            "<|im_start|>assistant\n")
+NO_THOUGHTS = "<think>\n\n</think>\n\n"      # Qwen4 thinks otherwise
+
+# A prompt that ends with the text before the cursor is simply continued, and the model
+# knows no token that begins within a word or behind a blank. So the prompt ends before
+# them, and a grammar makes the answer begin with them.
+TYPED = re.compile(r"[ \t]*\\?\w*\Z")
 
 COMMENT = {"fortran": r"!", "c": r"//|/\*|\*/", "python": r"#", "latex": r"(?<!\\)%"}
 MATHS = r"equation|align|gather|eqnarray|multline|split|displaymath|dmath"
@@ -180,7 +186,7 @@ def places(count):
 
 class Model:
     def __init__(self, file, server, port, extra):
-        name = file.name.lower()
+        name = self.name = file.name.lower()
         self.url = f"http://127.0.0.1:{port}"
         self.template = next((t for r, t in TEMPLATES.items() if re.search(r, name)), None)
         command = [server, "-m", str(file), "-c", "32768", "-np", "4",
@@ -212,10 +218,16 @@ class Model:
         before = place["before"][:len(place["before"]) - shorter]
         body = dict(n_predict=TOKENS, temperature=0, n_probs=1, stop=["\n"],
                     cache_prompt=True)
+        typed = ""
         if self.template:
             path = "/completion"
-            body["prompt"] = self.template.replace("{after}", place["after"]) \
-                                          .replace("{before}", before)
+            if self.template.endswith("{before}"):
+                typed = TYPED.search(before)[0]
+                before = before[:len(before) - len(typed)]
+            if typed:
+                body["grammar"] = "root ::= " + json.dumps(typed, ensure_ascii=False) + " .*"
+            parts = {"{after}": place["after"], "{before}": before}
+            body["prompt"] = re.sub(r"\{(after|before)\}", lambda m: parts[m[0]], self.template)
         else:
             path = "/infill"
             body.update(input_prefix=before, input_suffix=place["after"], prompt="",
@@ -225,9 +237,16 @@ class Model:
         start = time.perf_counter()
         answer = json.load(urllib.request.urlopen(request, timeout=120))
         seconds = time.perf_counter() - start
-        likelihood = sum(max(t["logprob"], -99) for t in answer.get("completion_probabilities", [])
-                         if "\n" not in t["token"])
-        return answer["content"].split("\n")[0].rstrip(), likelihood, seconds
+        likelihood, length = 0.0, 0
+        for t in answer.get("completion_probabilities", []):
+            length += len(t["token"])
+            if length > len(typed) and "\n" not in t["token"]:
+                likelihood += max(t["logprob"], -99)
+        text = answer["content"].split("\n")[0]
+        if self.template and self.template.endswith("{before}") and not typed \
+                and before.endswith("\n"):
+            text = text.removeprefix(" ")       # of the first word, as Mistral's decoder does
+        return text.removeprefix(typed).rstrip(), likelihood, seconds
 
 
 class Service:
@@ -277,7 +296,7 @@ def run(options):
         try:
             model.wait()
             if options.chat:
-                model.template = AS_CHAT
+                model.template = AS_CHAT + (NO_THOUGHTS if "qwen4" in model.name.lower() else "")
             timed = []
             for p in [p for p in todo if p["kind"] != "text"][::max(1, len(todo) // 50)]:
                 # A request while typing finds all but the last characters in the cache.
