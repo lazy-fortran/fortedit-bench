@@ -196,8 +196,10 @@ class Model:
         self.url = f"http://127.0.0.1:{port}"
         self.marks = next((m for r, m in MARKS.items() if re.search(r, name)), None)
         self.use(form or next((f for r, f in FORMS.items() if re.search(r, name)), "infill"))
+        # DeepSeek-Coder-V2 hangs on the GPU with flash attention (llama.cpp b13805).
+        attention = "off" if "deepseek-coder-v2" in name else "on"
         command = [server, "-m", str(file), "-c", "32768", "-np", "4",
-                   "-b", "8192", "-ub", "512", "-fa", "on", "--host", "127.0.0.1",
+                   "-b", "8192", "-ub", "512", "-fa", attention, "--host", "127.0.0.1",
                    "--port", str(port), *extra]
         if "mellum" in name:
             command.append("--spm-infill")
