@@ -2,6 +2,7 @@
 """Line completion of FIM models under llama.cpp, for Fortran, C, Python and LaTeX.
 
   fim.py fetch              fetch the sources listed in sources.txt
+  fim.py forms MODEL.gguf...  compare the forms of the prompt, at places of their own
   fim.py run MODEL.gguf...  serve each model in turn and record its answers
   fim.py table              compare the recorded answers
 """
@@ -19,24 +20,27 @@ LINES_AFTER, BYTES_AFTER = 16, 4000
 TOKENS = 64
 SHOWN = -1.1        # LEAST_LOG_LIKELIHOOD in fed
 
-# llama-server builds the prompt of /infill from the FIM tokens in the GGUF.
-# These models need the suffix first, or tokens llama-server does not know.
-SUFFIX_FIRST = r"mellum"
-TEMPLATES = {
-    r"seed-coder": "<[fim-suffix]>{after}<[fim-prefix]>{before}<[fim-middle]>",
-    r"codestral": "[SUFFIX]{after}[PREFIX]{before}",
+# The marks for the text before and behind the cursor and for what is missing.
+MARKS = {
+    r"qwen|granite": ("<|fim_prefix|>", "<|fim_suffix|>", "<|fim_middle|>"),
+    r"seed-coder": ("<[fim-prefix]>", "<[fim-suffix]>", "<[fim-middle]>"),
+    r"mellum": ("<fim_prefix>", "<fim_suffix>", "<fim_middle>"),
+    r"deepseek": ("<｜fim▁begin｜>", "<｜fim▁hole｜>", "<｜fim▁end｜>"),
+    r"codestral": ("[PREFIX]", "[SUFFIX]", ""),
 }
+# The form of each model, the best of `fim.py forms`. llama-server builds "infill" itself.
+FORMS = {r"seed-coder": "suffix first", r"codestral": "words"}
 
-# The form Qwen gives for Qwen3-Coder, which was only released with chat training. It
+# The form "chat", which Qwen gives for Qwen3-Coder. It
 # answers with a block of Markdown, which is opened here.
 AS_CHAT = ("<|im_start|>system\nYou are a code completion assistant.<|im_end|>\n<|im_start|>user\n"
            "<|fim_prefix|>{before}<|fim_suffix|>{after}<|fim_middle|><|im_end|>\n"
            "<|im_start|>assistant\n{thoughts}```{language}\n")
 NO_THOUGHTS = "<think>\n\n</think>\n\n"      # Qwen4 thinks otherwise
 
-# Models that simply continue the text before the cursor know no token that begins within
-# a word or behind a blank, and in a chat they repeat the word. So the prompt ends before
-# it, and a grammar makes the answer begin with it.
+# The forms "words" and "chat": models that simply continue the text before the cursor know
+# no token that begins within a word or behind a blank, and in a chat they repeat the word.
+# So the prompt ends before it, and a grammar makes the answer begin with it.
 TYPED = re.compile(r"[ \t]*\\?\w*\Z")
 
 LANGUAGE = {"equations": "latex", "text": "latex"}
@@ -187,18 +191,36 @@ def places(count):
 # --- one model -----------------------------------------------------------
 
 class Model:
-    def __init__(self, file, server, port, extra):
+    def __init__(self, file, server, port, extra, form=None):
         name = self.name = file.name.lower()
         self.url = f"http://127.0.0.1:{port}"
-        self.template = next((t for r, t in TEMPLATES.items() if re.search(r, name)), None)
-        self.whole_words = bool(self.template) and self.template.endswith("{before}")
+        self.marks = next((m for r, m in MARKS.items() if re.search(r, name)), None)
+        self.use(form or next((f for r, f in FORMS.items() if re.search(r, name)), "infill"))
         command = [server, "-m", str(file), "-c", "32768", "-np", "4",
                    "-b", "8192", "-ub", "512", "-fa", "on", "--host", "127.0.0.1",
                    "--port", str(port), *extra]
-        if re.search(SUFFIX_FIRST, name):
+        if "mellum" in name:
             command.append("--spm-infill")
         self.log = open(CACHE / "server.log", "w")
         self.process = subprocess.Popen(command, stdout=self.log, stderr=self.log)
+
+    def forms(self):
+        """The forms that make sense for this model."""
+        before, behind, middle = self.marks
+        chat = ["chat"] if re.search("qwen3-coder|qwen4", self.name) else []
+        named = ["named"] if "qwen" in self.name else []
+        if not middle:
+            return ["suffix first", "words"]
+        known = [] if "seed-coder" in self.name else ["infill"]
+        return known + ["prefix first", "suffix first"] + named + chat
+
+    def use(self, form):
+        before, behind, middle = self.marks or ("", "", "")
+        first = f"{before}{{before}}{behind}{{after}}{middle}"
+        self.template = {"infill": None, "prefix first": first,
+                         "named": "<|file_sep|>{file}\n" + first, "chat": AS_CHAT}.get(
+                             form, f"{behind}{{after}}{before}{{before}}{middle}")
+        self.form, self.whole_words = form, form in ("words", "chat")
 
     def wait(self):
         for _ in range(600):
@@ -230,9 +252,10 @@ class Model:
             if typed:
                 body["grammar"] = "root ::= " + json.dumps(typed, ensure_ascii=False) + " .*"
             parts = dict(after=place["after"], before=before,
+                         file=Path(place["file"]).name,
                          language=LANGUAGE.get(place["kind"], place["kind"]),
                          thoughts=NO_THOUGHTS if "qwen4" in self.name else "")
-            body["prompt"] = re.sub(r"\{(after|before|language|thoughts)\}",
+            body["prompt"] = re.sub(r"\{(after|before|file|language|thoughts)\}",
                                     lambda m: parts[m[1]], self.template)
         else:
             path = "/infill"
@@ -297,11 +320,9 @@ def run(options):
     todo = places(options.count)
     for file in options.model:
         model = Service(file.name, options.url, options.key_file) if options.url else \
-            Model(file, options.server, options.port, options.server_option)
+            Model(file, options.server, options.port, options.server_option, options.form)
         try:
             model.wait()
-            if options.chat:
-                model.template, model.whole_words = AS_CHAT, True
             timed = []
             for p in [p for p in todo if p["kind"] != "text"][::max(1, len(todo) // 50)]:
                 # A request while typing finds all but the last characters in the cache.
@@ -314,7 +335,7 @@ def run(options):
             continue
         finally:
             model.stop()
-        name = file.name.removesuffix(".gguf") + ("-chat" if options.chat else "")
+        name = file.name.removesuffix(".gguf") + (f"-{options.form}" if options.form else "")
         record = dict(model=name, bytes=size(file), timed=timed,
                       answers=[(p["kind"], p["writing"], p["rest"], text, likelihood)
                                for p, (text, likelihood, _) in zip(todo, answers)])
@@ -322,6 +343,35 @@ def run(options):
         print(row(record), flush=True)
         if options.url:
             print(f"{model.tokens} prompt tokens")
+
+
+def forms(options):
+    """Every form of a model at 100 places per kind that the benchmark does not use."""
+    place = lambda p: (p["file"], p["line"])
+    used = {place(p) for p in places(options.count)}
+    others = [p for p in places(options.count + 100) if place(p) not in used]
+    target = CACHE / "forms"
+    target.mkdir(parents=True, exist_ok=True)
+    for file in options.model:
+        model = Model(file, options.server, options.port, options.server_option)
+        found = {}
+        try:
+            model.wait()
+            for form in model.forms():
+                model.use(form)
+                with ThreadPoolExecutor(options.jobs) as pool:
+                    found[form] = [a[0] for a in pool.map(model.complete, others)]
+                share = [100 * sum(a == p["rest"] for a, p in zip(found[form], others)
+                                   if p["kind"] == kind) / 100 for kind in KINDS]
+                words = sum(word(a) == word(p["rest"]) for a, p in zip(found[form], others)
+                            if p["kind"] == "text")
+                print(f"| {file.stem[:32]} | {form} | " + " | ".join(f"{x:.0f}" for x in share)
+                      + f" | {words} | {sum(share) / len(share):.1f} |", flush=True)
+        except Exception as error:
+            print(f"{file.name}: {error}", file=sys.stderr, flush=True)
+        finally:
+            model.stop()
+        (target / (file.stem + ".json")).write_text(json.dumps(found))
 
 
 # --- comparison ----------------------------------------------------------
@@ -398,19 +448,19 @@ def table(options):
 def main():
     parser = argparse.ArgumentParser(description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("command", choices=("fetch", "run", "table"))
+    parser.add_argument("command", choices=("fetch", "forms", "run", "table"))
     parser.add_argument("model", nargs="*", type=Path)
     parser.add_argument("--server", default="llama-server")
     parser.add_argument("--server-option", action="append", default=[])
     parser.add_argument("--port", type=int, default=8093)
     parser.add_argument("--count", type=int, default=300, help="places per kind")
-    parser.add_argument("--chat", action="store_true", help="send the place as a chat message")
+    parser.add_argument("--form", help="form of the prompt, instead of the best for the model")
     parser.add_argument("--url", help="completion address of a hosted model, instead of a file")
     parser.add_argument("--key-file", type=Path)
     parser.add_argument("--jobs", type=int, default=4)
     parser.add_argument("--out", type=Path, default=CACHE / "results")
     options = parser.parse_args()
-    {"fetch": lambda _: fetch(), "run": run, "table": table}[options.command](options)
+    {"fetch": lambda _: fetch(), "forms": forms, "run": run, "table": table}[options.command](options)
 
 
 if __name__ == "__main__":
