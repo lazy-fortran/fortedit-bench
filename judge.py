@@ -12,23 +12,29 @@ from pathlib import Path
 
 import fim
 
-QUESTION = """You review code completion. In the {language} below, one line is cut at the \
-mark <CURSOR>. Two people completed the rest of that line.
+QUESTION = """You review code completion. In the {language} below, the author had typed one line \
+up to the mark <CURSOR>.
 
 ```
 {code}
 ```
 
-Completion A, by the author of the file:
+What was typed of the line:
 ```
-{original}
+{typed}
 ```
-Completion B:
+The whole line as the author finished it, line A:
 ```
-{suggestion}
+{typed}{original}
+```
+The whole line as a program completed it, line B:
+```
+{typed}{suggestion}
 ```
 
-Judge completion B by what the surrounding text shows. Ignore differences in spacing, \
+Judge line B by what the surrounding text shows. First read it letter by letter where the \
+typed part ends: a word that is misspelt or doubled there makes it WRONG. A name that \
+nothing in the surrounding text supports makes it WRONG too. Ignore differences in spacing, \
 final punctuation and label names. Answer with one word:
 SAME if B has the same meaning as A,
 GOOD if B differs in meaning but is just as correct and sensible here,
@@ -85,6 +91,7 @@ def ask(url, name, key, think, p, suggestion):
     before = "\n".join(p["before"].split("\n")[-60:])
     code = before + "<CURSOR>" + ("\n" + "\n".join(p["following"]))
     question = QUESTION.format(language=NAMES[p["kind"]], code=code, original=p["rest"],
+                               typed=p["before"].split("\n")[-1],
                                suggestion=suggestion)
     body = dict(model=name, messages=[dict(role="user", content=question)], temperature=0,
                 max_tokens=3000 if think else 1000, cache_prompt=True,
