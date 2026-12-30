@@ -179,7 +179,7 @@ def quality_table(data):
         usable = [f"{data.share(r, (k,), ('exact', 'good')):.0f}" for k in KINDS]
         low, high = data.interval(r)
         text = [fim.word(a[2]) == fim.word(a[3]) for a in r["answers"] if a[0] == "text"]
-        rows.append([short(r["model"]), f"{r['bytes'] / 1e9:.1f}", *usable,
+        rows.append([short(r["model"]), f"{r['bytes'] / 1e9:.1f}" if r["bytes"] else "--", *usable,
                      f"{data.share(r, CODE, ('exact', 'good')):.0f}", f"{low:.0f}--{high:.0f}",
                      f"{100 * sum(text) / len(text):.0f}"])
     return tex(rows, "lrrrrrrrr")
