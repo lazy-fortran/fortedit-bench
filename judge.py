@@ -89,15 +89,16 @@ def cases(out, places):
 
 
 def disputed(out, name):
-    """Answers of which some other judges approve and some do not. Where two agree, a third
-    changes nothing."""
+    """Answers of which some other judges approve and some do not, or on which one gave no
+    verdict. Where two agree, a third changes nothing."""
     given = {}
     for file in out.parent.glob("verdicts-*.json"):
         if file.name == f"verdicts-{name}.json":
             continue
         for r in json.loads(file.read_text()):
-            if r["group"] == "answer" and not r["verdict"].startswith("NONE"):
-                given.setdefault((r["place"], r["text"]), set()).add(r["verdict"] in ("SAME", "GOOD"))
+            if r["group"] == "answer":
+                vote = None if r["verdict"].startswith("NONE") else r["verdict"] in ("SAME", "GOOD")
+                given.setdefault((r["place"], r["text"]), set()).add(vote)
     return {k for k, v in given.items() if len(v) == 2}
 
 
